@@ -14,6 +14,9 @@ the reset times, fed over USB by a small program on your PC.
   resets Fri 9a                <- weekly reset
 ```
 
+The screen lights for 5 minutes when you open the app and whenever your
+Session or Week percentage changes, then turns itself off.
+
 ## How it works
 
 The Flipper can't make HTTPS calls, so this uses a PC-side helper, the same

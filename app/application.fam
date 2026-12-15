@@ -8,5 +8,5 @@ App(
     fap_category="USB",
     fap_description="Shows your Claude usage, fed over USB serial by a PC backend.",
     fap_author="you + Claude",
-    fap_version="1.7",
+    fap_version="1.8",
 )

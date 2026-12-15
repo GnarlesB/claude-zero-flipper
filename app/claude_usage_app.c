@@ -18,6 +18,7 @@
 #define RX_STREAM_SIZE 256
 #define LINE_MAX       96
 #define VCP_CH         0
+#define BACKLIGHT_MS   (5 * 60 * 1000)  // light stays on this long after a change
 
 typedef struct {
     FuriMutex* mutex;
@@ -36,6 +37,8 @@ typedef struct {
     FuriStreamBuffer* rx_stream;
     CliVcp* cli_vcp;
     NotificationApp* notif;
+    uint32_t bl_until;      // tick when the backlight window ends
+    bool bl_on;             // true while we are holding the backlight on
     UsageModel model;
     char line[LINE_MAX];
     size_t line_len;
@@ -103,7 +106,7 @@ static void draw_callback(Canvas* canvas, void* ctx) {
     canvas_set_font(canvas, FontSecondary);
     // Version, lower-right corner (right-aligned)
     {
-        const char* ver = "v1.7";
+        const char* ver = "v1.8";
         int vw = canvas_string_width(canvas, ver);
         canvas_draw_str(canvas, 128 - vw - 1, 63, ver);
     }
@@ -175,6 +178,9 @@ static void handle_line(App* app, const char* line) {
     field_str(line, "sreset=", sr, sizeof(sr));
 
     furi_mutex_acquire(app->model.mutex, FuriWaitForever);
+    // Light the screen for BACKLIGHT_MS only when a percentage actually changed
+    // (the first reading after opening the app counts as a change).
+    bool changed = !app->model.have_data || s != app->model.session || w != app->model.week;
     app->model.session = s;
     app->model.week = w;
     strncpy(app->model.wreset, wr, sizeof(app->model.wreset) - 1);
@@ -184,6 +190,10 @@ static void handle_line(App* app, const char* line) {
     app->model.have_data = true;
     furi_mutex_release(app->model.mutex);
 
+    if(changed) {
+        app->bl_until = furi_get_tick() + BACKLIGHT_MS;
+        app->bl_on = true;
+    }
     view_port_update(app->view_port);
 }
 
@@ -233,10 +243,12 @@ int32_t claude_usage_app(void* p) {
     view_port_input_callback_set(app->view_port, input_callback, app);
     gui_add_view_port(app->gui, app->view_port, GuiLayerFullscreen);
 
-    // Backlight: open the notification service; the main loop re-asserts it
-    // every couple seconds so the screen never dims while the app runs.
+    // Backlight: on for BACKLIGHT_MS when the app opens; after that it only
+    // comes back on when Session or Week changes (see handle_line).
     app->notif = furi_record_open(RECORD_NOTIFICATION);
     notification_message(app->notif, &sequence_display_backlight_on);
+    app->bl_until = furi_get_tick() + BACKLIGHT_MS;
+    app->bl_on = true;
 
     // USB
     app->cli_vcp = furi_record_open(RECORD_CLI_VCP);
@@ -248,11 +260,20 @@ int32_t claude_usage_app(void* p) {
         size_t n = furi_stream_buffer_receive(app->rx_stream, buf, sizeof(buf), 50);
         if(n > 0) feed(app, buf, n);
 
-        // Re-assert the backlight every 2s so it never times out.
+        // Inside the window: keep the light on (re-assert every 2s so the system
+        // timeout can't dim it). When the window ends: turn it off once and
+        // leave it to the normal button-press behaviour.
         uint32_t now = furi_get_tick();
-        if(now - last_bl >= 2000) {
-            notification_message(app->notif, &sequence_display_backlight_on);
-            last_bl = now;
+        if(app->bl_on) {
+            if((int32_t)(app->bl_until - now) > 0) {
+                if(now - last_bl >= 2000) {
+                    notification_message(app->notif, &sequence_display_backlight_on);
+                    last_bl = now;
+                }
+            } else {
+                notification_message(app->notif, &sequence_display_backlight_off);
+                app->bl_on = false;
+            }
         }
 
         InputEvent ev;
